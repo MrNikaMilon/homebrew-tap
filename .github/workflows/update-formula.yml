@@ -1,0 +1,104 @@
+name: update formula
+
+"on":
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-formula
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: update formula
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REPOSITORY="MrNikaMilon/transcribe"
+          FORMULA="Formula/transcribe.rb"
+
+          TAG="$(curl -fsSL \
+            "https://api.github.com/repos/$REPOSITORY/releases?per_page=100" |
+            jq -r '
+              [.[] |
+                select(.draft == false and .prerelease == false) |
+                select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              ] |
+              sort_by(.published_at) |
+              last |
+              .tag_name // empty
+            ')"
+
+          if [[ -z "$TAG" ]]; then
+            echo "no stable release found"
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+
+          CURRENT_VERSION="$(sed -nE \
+            's/^  version "([^"]+)"$/\1/p' "$FORMULA")"
+
+          if [[ "$VERSION" == "$CURRENT_VERSION" ]]; then
+            echo "formula is up to date"
+            exit 0
+          fi
+
+          NEWEST="$(printf '%s\n' \
+            "${CURRENT_VERSION%%-*}" "$VERSION" |
+            sort -V | tail -n 1)"
+
+          if [[ "$NEWEST" != "$VERSION" ]]; then
+            echo "skipping older release"
+            exit 0
+          fi
+
+          ARCHIVE="transcribe-${TAG}-macos-arm64.tar.gz"
+          BASE_URL="https://github.com/$REPOSITORY/releases/download/$TAG"
+
+          WORK_DIR="$(mktemp -d)"
+
+          curl -fsSL "$BASE_URL/$ARCHIVE" \
+            -o "$WORK_DIR/$ARCHIVE"
+
+          curl -fsSL "$BASE_URL/$ARCHIVE.sha256" \
+            -o "$WORK_DIR/$ARCHIVE.sha256"
+
+          (
+            cd "$WORK_DIR"
+            sha256sum -c "$ARCHIVE.sha256"
+          )
+
+          SHA256="$(sha256sum "$WORK_DIR/$ARCHIVE" | awk '{print $1}')"
+
+          sed -i -E \
+            -e "s|^  url \".*\"|  url \"$BASE_URL/$ARCHIVE\"|" \
+            -e "s|^  version \".*\"|  version \"$VERSION\"|" \
+            -e "s|^  sha256 \".*\"|  sha256 \"$SHA256\"|" \
+            "$FORMULA"
+
+          git diff -- "$FORMULA"
+
+          if git diff --quiet -- "$FORMULA"; then
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "$FORMULA"
+          git commit -m "update transcribe to $VERSION"
+          git push

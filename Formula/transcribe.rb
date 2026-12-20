@@ -27,7 +27,9 @@ class Transcribe < Formula
   test do
     ENV["TRANSCRIBE_HOME"] = "#{testpath}/data"
 
-    assert_match "transcribe 0.2.0",
+    expected_version = version.to_s.split("-").first
+
+    assert_match "transcribe #{expected_version}",
                  shell_output("#{bin}/transcribe --version")
 
     assert_match "ggml-large-v3.bin",
